@@ -2,37 +2,43 @@
 
 当需要对日内多品种持仓做动态仓位管理时，使用此 skill。支持 A股/A股ETF/股指期货/商品期货/港股+ETF；区分 T+1/T+0、昨仓/今仓、保证金/现金，输出标准 8 字段调仓指令。
 
+## ⚠️ 免责声明
+
+- **仅供研究与教育用途**：本 skill 仅为量化交易研究工具，不构成任何形式的投资建议、理财建议或交易推荐。
+- **不保证收益**：回测或模拟结果不代表实际交易表现。使用者应自行承担全部交易风险。
+- **风险边界**：本工具不感知市场流动性、涨跌停、停牌、滑点、集合竞价等实际交易约束，生成的调仓指令可能因市场条件变化而无法成交或造成亏损。
+- **非官方背书**：本项目为 QuantSkills 社区项目，未经专业审计或监管机构认证。
+
 ## 目录结构
 
 ```
-build-b12-intraday-position-manager/
-├── README.md                              ← 本文件（交付说明）
-├── INSTALL_CLAUDE_CODE.md                 ← 安装指南
-├── requirements.txt                       ← 依赖声明
-├── build-b12-intraday-position-manager/   ← 开发产物
-│   ├── SKILL.md                           ← 技能设计书（v2）
-│   ├── scripts/
-│   │   ├── build.py                       ← 主入口（run / validate_input）
-│   │   ├── test.py                        ← 自测脚本
-│   │   ├── classify.py                    ← 品种识别
-│   │   ├── common.py                      ← 共享常量与工具
-│   │   ├── specs.py                       ← 合约规格加载器
-│   │   └── markets/
-│   │       ├── __init__.py
-│   │       ├── a_stock.py                 ← A股 + A股ETF（T+1）
-│   │       ├── index_future.py            ← 股指期货（IF/IC/IH/IM）
-│   │       ├── commodity_future.py        ← 商品期货（rb/cu/m/au/ag/i）
-│   │       └── hk_stock.py                ← 港股+ETF（T+0）
-│   └── references/
-│       ├── api_guide.md                   ← 接口调用文档
-│       └── contract_specs.json            ← 合约规格中央表
-└── (无 production 目录：调用型 BUILD，实时返回)
+├── SKILL.md                                ← 技能设计书（v2.1）
+├── README.md                               ← 本文件
+├── README.en.md                            ← English version
+├── LICENSE                                 ← GPL-3.0
+├── INSTALL.md                              ← 多平台安装指南
+├── requirements.txt                        ← 依赖声明
+├── scripts/
+│   ├── build.py                            ← 主入口（run / validate_input）
+│   ├── test.py                             ← 自测脚本
+│   ├── classify.py                         ← 品种识别
+│   ├── common.py                           ← 共享常量与工具
+│   ├── specs.py                            ← 合约规格加载器
+│   └── markets/
+│       ├── __init__.py
+│       ├── a_stock.py                      ← A股 + A股ETF（T+1）
+│       ├── index_future.py                 ← 股指期货（IF/IC/IH/IM）
+│       ├── commodity_future.py             ← 商品期货（rb/cu/m/au/ag/i）
+│       └── hk_stock.py                     ← 港股+ETF（T+0）
+└── references/
+    ├── api_guide.md                        ← 接口调用文档
+    └── contract_specs.json                 ← 合约规格中央表
 ```
 
 ## 快速开始
 
 ```bash
-cd build-b12-intraday-position-manager/scripts
+cd scripts
 python3 build.py
 python3 test.py
 ```
@@ -48,6 +54,16 @@ python3 test.py
 4. **模块化规则引擎**：`classify.py` 识别品种 → `specs.py` 加载合约规格 → 各 `markets/*.py` 独立实现品种专属仓位逻辑。新增品种只需添加一个市场模块并补充 `contract_specs.json`。
 
 5. **纯 Python 零依赖**：仅使用标准库（json/os/re/sys），无 pandas/numpy 等三方库依赖。
+
+## 支持的运行时平台
+
+| 平台 | 安装指南 |
+|---|---|
+| Claude Code | `INSTALL.md` § Claude Code |
+| Codex (OpenAI) | `INSTALL.md` § Codex |
+| Cursor | `INSTALL.md` § Cursor |
+| Hermes | `INSTALL.md` § Hermes |
+| OpenClaw | `INSTALL.md` § OpenClaw |
 
 ## 验收状态
 

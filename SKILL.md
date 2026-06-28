@@ -1,7 +1,15 @@
 ---
-name: build-B12-intraday-position-manager
+name: skill-b12-intraday-position-manager
 description: 当需要对日内多品种持仓做动态仓位管理时，使用此 skill。支持 A股/A股ETF/股指期货/商品期货/港股+ETF；区分 T+1/T+0、昨仓/今仓、保证金/现金，输出标准 8 字段调仓指令。
-tags: [quant, build, development, 仓位管理, 多品种]
+tags: [quant, skill, position-management, 仓位管理, 多品种]
+metadata:
+  organization: QuantSkills
+  organization_url: https://github.com/quantskills
+  repository: skill-b12-intraday-position-manager
+  repository_url: https://github.com/quantskills/skill-b12-intraday-position-manager
+  project_type: skill
+  collection: position-management
+  license: GPL-3.0-only
 ---
 
 # B12 v2 多品种日内仓位动态管理
@@ -10,6 +18,13 @@ tags: [quant, build, development, 仓位管理, 多品种]
 - 工具类型：交易执行辅助型
 - 解决问题：根据浮盈亏阈值和时间窗口，按品种规则（T+1/T+0、保证金、合约乘数、可卖部分）自动生成标准化调仓指令
 - 使用对象：交易 agent / 人工辅助决策 / Alpha 信号
+
+## ⚠️ 免责声明
+
+- **仅供研究与教育用途**：本 skill 仅为量化交易研究工具，不构成任何形式的投资建议、理财建议或交易推荐。
+- **不保证收益**：回测或模拟结果不代表实际交易表现，过去的表现不预示未来结果。使用者应自行承担全部交易风险。
+- **风险边界**：本工具不感知市场流动性、涨跌停、停牌、滑点、集合竞价等实际交易约束，生成的调仓指令可能因市场条件变化而无法成交或造成亏损。所有交易决策责任由使用者自行承担。
+- **非官方背书**：本项目为 QuantSkills 社区项目，未经专业审计或监管机构认证，不得视为 QuantSkills 官方背书的产品级工具。
 
 ## 适用场景
 - 日内多品种持仓监控，需对每只品种实时判断是否加仓、减仓或持有
@@ -101,7 +116,6 @@ results = run([
 ## 模块结构
 
 ```
-开发产物/
 ├── SKILL.md
 ├── scripts/
 │   ├── build.py                # 标准入口 run() / validate_input() / 派发
@@ -134,6 +148,11 @@ results = run([
 - 无三方依赖（无 pandas / numpy）
 
 ## Changelog
+
+### v2.1
+- **合规**：仓库重命名为 `skill-` 前缀；SKILL.md 提升至仓库根目录；添加 metadata 元数据块；添加免责声明与风险边界
+- **文档**：新增 README.en.md；README.md 更新目录结构
+- **多平台**：安装指南覆盖 Codex / Claude Code / Cursor / Hermes / OpenClaw
 
 ### v2（BREAKING）
 - **input schema 变更**：`current_qty` 拆分为 `sellable_qty + locked_qty`（语义=可卖+锁仓，非"昨仓+今仓"），新增 `price` 与 `available_cash`，`time` 由 HH:MM:SS 改为 HH:MM
