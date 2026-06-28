@@ -19,6 +19,10 @@ metadata:
 - 解决问题：根据浮盈亏阈值和时间窗口，按品种规则（T+1/T+0、保证金、合约乘数、可卖部分）自动生成标准化调仓指令
 - 使用对象：交易 agent / 人工辅助决策 / Alpha 信号
 
+## 维护者
+- duanyong <hiduan@qq.com>
+- 上游组织：QuantSkills (https://github.com/quantskills)
+
 ## ⚠️ 免责声明
 
 - **仅供研究与教育用途**：本 skill 仅为量化交易研究工具，不构成任何形式的投资建议、理财建议或交易推荐。
