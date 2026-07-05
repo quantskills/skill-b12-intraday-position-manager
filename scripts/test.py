@@ -1,14 +1,18 @@
 """
-B12 v2 测试脚本
+B12 v3 测试脚本
 
 覆盖维度：
   1. 4 品种 × 5 优先级（强平/全平/砍半/加仓/hold）
-  2. T+1 边界（A股 14:45 强平时今仓阻断）
-  3. 资金不足 → hold
-  4. UNKNOWN 兜底
+  2. T+1 边界（A股 14:45 强平时今仓阻断）+ target_qty=locked
+  3. 资金不足 → hold + cash_insufficient flag
+  4. UNKNOWN 兜底 + unknown_market flag
   5. 异常输入：缺字段、负数、空列表、非 dict、time 格式错、price <= 0、available_cash < 0
+     + v3 新增：NaN/inf/bool、time 越界、time 非交易时段
   6. 优先级冲突（14:45 + 浮亏 -1.2% → 强平优先于全平）
-  7. 不足一手 → hold
+  7. 强平/全平「平到 0」（不下取整，允许零股）
+  8. max_qty 目标仓位上限（E2）
+  9. 输出顶层字段 market / sellable / cash_req / flags / capped_by_max_qty
+ 10. 向后兼容：8 基础字段全在
 
 运行：python3 scripts/test.py
 """
@@ -51,6 +55,18 @@ def assert_in(needle, haystack, label):
         print(msg)
 
 
+def assert_not_in(needle, haystack, label):
+    global _PASSED, _FAILED
+    if needle not in haystack:
+        _PASSED += 1
+        print(f"  ✓ {label}")
+    else:
+        _FAILED += 1
+        msg = f"  ✗ {label}: '{needle}' unexpectedly in '{haystack}'"
+        _FAILS.append(msg)
+        print(msg)
+
+
 def assert_raises(exc_types, fn, label):
     global _PASSED, _FAILED
     try:
@@ -75,9 +91,9 @@ def section(title):
     print(f"\n── {title} ──")
 
 
-def _r(item):
+def _r(item, session_check=True):
     """run 单条便捷封装。"""
-    return run(item)[0]
+    return run(item, session_check=session_check)[0]
 
 
 # ════════════════════════════════════════════════════════════════════
@@ -90,7 +106,7 @@ o = _r({"code": "600036", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": 0
 assert_eq(o["action"], "buy", "A股加仓 action=buy")
 assert_eq(o["qty_change"], 400, "A股加仓 +400 股")
 assert_eq(o["target_qty"], 1200, "A股加仓 target=1200")
-assert_in("[A_STOCK]", o["reason"], "reason 含 A_STOCK 前缀")
+assert_eq(o["market"], "A_STOCK", "A股 market 字段=A_STOCK")
 
 o = _r({"code": "600036", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": 200,
         "price": 10.0, "available_cash": 100000, "time": "10:00"})
@@ -108,7 +124,8 @@ assert_eq(o["qty_change"], -100, "A股砍半基数=可卖 200 而非总 1000")
 o = _r({"code": "300750", "pnl_pct": -0.012, "sellable_qty": 600, "locked_qty": 400,
         "price": 100.0, "available_cash": 0, "time": "10:00"})
 assert_eq(o["qty_change"], -600, "A股全平仅平可卖部分")
-assert_in("T+1 阻断", o["reason"], "reason 标注 T+1 阻断")
+assert_eq(o["target_qty"], 400, "A股全平 target=locked=400")
+assert_in("t1_blocked", o["flags"], "A股全平 flags 含 t1_blocked")
 
 o = _r({"code": "601318", "pnl_pct": -0.003, "sellable_qty": 0, "locked_qty": 500,
         "price": 60.0, "available_cash": 0, "time": "14:45"})
@@ -118,11 +135,12 @@ assert_eq(o["qty_change"], 0, "qty_change=0")
 o = _r({"code": "601318", "pnl_pct": -0.003, "sellable_qty": 300, "locked_qty": 200,
         "price": 60.0, "available_cash": 0, "time": "14:45"})
 assert_eq(o["qty_change"], -300, "A股强平仅平可卖 300")
+assert_eq(o["target_qty"], 200, "A股强平 target=locked=200")
 
 o = _r({"code": "600519", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": 0,
         "price": 100.0, "available_cash": 1000, "time": "10:00"})
 assert_eq(o["action"], "hold", "A股资金不足 → hold")
-assert_in("cash_insufficient", o["reason"], "reason 含 cash_insufficient")
+assert_in("cash_insufficient", o["flags"], "A股 flags 含 cash_insufficient")
 
 o = _r({"code": "600036", "pnl_pct": 0.015, "sellable_qty": 850, "locked_qty": 0,
         "price": 10.0, "available_cash": 100000, "time": "10:00"})
@@ -142,7 +160,7 @@ o = _r({"code": "510300", "pnl_pct": 0.02, "sellable_qty": 1000, "locked_qty": 0
         "price": 1.5, "available_cash": 10000, "time": "10:00"})
 assert_eq(o["action"], "buy", "ETF 加仓 action=buy")
 assert_eq(o["qty_change"], 500, "ETF 加仓 500 股")
-assert_in("[A_ETF]", o["reason"], "reason 含 A_ETF")
+assert_eq(o["market"], "A_ETF", "ETF market=A_ETF")
 
 o = _r({"code": "510300", "pnl_pct": -0.008, "sellable_qty": 600, "locked_qty": 0,
         "price": 1.5, "available_cash": 0, "time": "10:00"})
@@ -158,12 +176,12 @@ o = _r({"code": "IF2406", "pnl_pct": 0.015, "sellable_qty": 2, "locked_qty": 0,
         "price": 4000.0, "available_cash": 200000, "time": "10:00"})
 assert_eq(o["action"], "buy", "IF 加仓 action=buy")
 assert_eq(o["qty_change"], 1, "IF 加 1 手")
-assert_in("[INDEX_FUTURE]", o["reason"], "reason 含 INDEX_FUTURE")
+assert_eq(o["market"], "INDEX_FUTURE", "IF market=INDEX_FUTURE")
 
 o = _r({"code": "IF2406", "pnl_pct": 0.015, "sellable_qty": 2, "locked_qty": 0,
         "price": 4000.0, "available_cash": 50000, "time": "10:00"})
 assert_eq(o["action"], "hold", "IF 保证金不足 → hold")
-assert_in("cash_insufficient", o["reason"], "IF reason 含 cash_insufficient")
+assert_in("cash_insufficient", o["flags"], "IF flags 含 cash_insufficient")
 
 o = _r({"code": "IC2406", "pnl_pct": -0.007, "sellable_qty": 2, "locked_qty": 2,
         "price": 6000.0, "available_cash": 0, "time": "10:00"})
@@ -172,6 +190,7 @@ assert_eq(o["qty_change"], -2, "IC 砍半基数=4(T+0 含锁仓)")
 o = _r({"code": "IF2406", "pnl_pct": -0.001, "sellable_qty": 0, "locked_qty": 3,
         "price": 4000.0, "available_cash": 0, "time": "14:45"})
 assert_eq(o["qty_change"], -3, "IF 强平 T+0 含锁仓全平")
+assert_eq(o["target_qty"], 0, "IF 强平 target=0")
 
 
 # ════════════════════════════════════════════════════════════════════
@@ -183,11 +202,12 @@ o = _r({"code": "rb2410", "pnl_pct": 0.015, "sellable_qty": 4, "locked_qty": 0,
         "price": 3500.0, "available_cash": 50000, "time": "10:00"})
 assert_eq(o["action"], "buy", "rb 加仓")
 assert_eq(o["qty_change"], 2, "rb 加 2 手")
-assert_in("[COMMODITY_FUTURE]", o["reason"], "reason 含 COMMODITY_FUTURE")
+assert_eq(o["market"], "COMMODITY_FUTURE", "rb market=COMMODITY_FUTURE")
 
 o = _r({"code": "cu2406", "pnl_pct": -0.012, "sellable_qty": 1, "locked_qty": 1,
         "price": 70000.0, "available_cash": 0, "time": "10:00"})
 assert_eq(o["qty_change"], -2, "cu 全平 T+0 平 2 手")
+assert_eq(o["target_qty"], 0, "cu 全平 target=0")
 
 
 # ════════════════════════════════════════════════════════════════════
@@ -199,7 +219,7 @@ o = _r({"code": "00700", "pnl_pct": 0.015, "sellable_qty": 100, "locked_qty": 10
         "price": 400.0, "available_cash": 200000, "time": "10:00"})
 assert_eq(o["action"], "buy", "港股加仓")
 assert_eq(o["qty_change"], 100, "港股加 100 股 T+0")
-assert_in("[HK_STOCK]", o["reason"], "reason 含 HK_STOCK")
+assert_eq(o["market"], "HK_STOCK", "港股 market=HK_STOCK")
 
 o = _r({"code": "00700", "pnl_pct": -0.007, "sellable_qty": 100, "locked_qty": 100,
         "price": 400.0, "available_cash": 0, "time": "10:00"})
@@ -222,16 +242,18 @@ section("UNKNOWN & 优先级冲突 & 不足一手")
 o = _r({"code": "ABCD", "pnl_pct": -0.012, "sellable_qty": 100, "locked_qty": 0,
         "price": 10.0, "available_cash": 0, "time": "10:00"})
 assert_eq(o["action"], "hold", "UNKNOWN → hold")
-assert_in("[UNKNOWN]", o["reason"], "reason 含 UNKNOWN")
+assert_eq(o["market"], "UNKNOWN", "UNKNOWN market=UNKNOWN")
+assert_in("unknown_market", o["flags"], "UNKNOWN flags 含 unknown_market")
 
 o = _r({"code": "600036", "pnl_pct": -0.012, "sellable_qty": 500, "locked_qty": 0,
         "price": 10.0, "available_cash": 0, "time": "14:45"})
 assert_eq(o["qty_change"], -500, "优先级冲突 强平/全平结果一致")
-assert_in("强平", o["reason"], "优先级 1 强平触发(reason 含强平)")
+assert_in("force_close", o["flags"], "优先级 1 强平触发 flags 含 force_close")
 
 o = _r({"code": "600036", "pnl_pct": -0.007, "sellable_qty": 50, "locked_qty": 0,
         "price": 10.0, "available_cash": 0, "time": "10:00"})
 assert_eq(o["action"], "hold", "砍半不足一手 → hold")
+assert_in("lot_short", o["flags"], "砍半不足 flags 含 lot_short")
 
 
 # ════════════════════════════════════════════════════════════════════
@@ -256,7 +278,7 @@ assert_raises(TypeError, lambda: run("not a dict"), "字符串输入 → TypeErr
 assert_raises(ValueError, lambda: run({
     "code": "600036", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": 0,
     "price": 10.0, "available_cash": 100000, "time": "10:00:00",
-}), "time HH:MM:SS 格式 → ValueError(v2 仅 HH:MM)")
+}), "time HH:MM:SS 格式 → ValueError")
 
 assert_raises(ValueError, lambda: run({
     "code": "600036", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": 0,
@@ -270,9 +292,296 @@ assert_raises(ValueError, lambda: run({
 
 o = _r({"code": "600036", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": 0,
         "price": 10.0, "available_cash": 100000, "time": "10:00"})
-expected_keys = {"code", "pnl_pct", "current_qty", "time",
-                 "action", "qty_change", "target_qty", "reason"}
-assert_eq(set(o.keys()), expected_keys, "8 字段契约严格匹配")
+base_keys = {"code", "pnl_pct", "current_qty", "time",
+             "action", "qty_change", "target_qty", "reason"}
+assert_eq(base_keys.issubset(set(o.keys())), True, "8 基础字段全在（向后兼容）")
+
+
+# ════════════════════════════════════════════════════════════════════
+# 8) E1: 强平/全平「平到 0」（不下取整）
+# ════════════════════════════════════════════════════════════════════
+section("E1 强平/全平 平到 0（允许零股）")
+
+# test_force_close_零股_A股：sellable=50, locked=0, time=14:45 → qty_change=-50, target_qty=0
+o = _r({"code": "600036", "pnl_pct": -0.003, "sellable_qty": 50, "locked_qty": 0,
+        "price": 10.0, "available_cash": 0, "time": "14:45"})
+assert_eq(o["qty_change"], -50, "test_force_close_零股_A股 qty_change=-50")
+assert_eq(o["target_qty"], 0, "test_force_close_零股_A股 target=0")
+assert_in("force_close", o["flags"], "flags 含 force_close")
+
+# test_force_close_港股非100手数：sellable=600, lot=400（02800） → qty_change=-600
+o = _r({"code": "02800", "pnl_pct": -0.003, "sellable_qty": 600, "locked_qty": 0,
+        "price": 20.0, "available_cash": 0, "time": "15:45"})
+assert_eq(o["qty_change"], -600, "test_force_close_港股非100手数 卖 600 股不下取整")
+assert_eq(o["target_qty"], 0, "港股非整手强平 target=0")
+
+# test_stop_loss_full_零股：sellable=50, pnl_pct=-0.011 → qty_change=-50
+o = _r({"code": "600036", "pnl_pct": -0.011, "sellable_qty": 50, "locked_qty": 0,
+        "price": 10.0, "available_cash": 0, "time": "10:00"})
+assert_eq(o["qty_change"], -50, "test_stop_loss_full_零股 全平零股 qty_change=-50")
+assert_eq(o["target_qty"], 0, "全平零股 target=0")
+assert_in("stop_loss_full", o["flags"], "全平 flags 含 stop_loss_full")
+
+# test_half_cut_零股_保留_hold：sellable=50, pnl_pct=-0.006 → hold（砍半不改）
+o = _r({"code": "600036", "pnl_pct": -0.006, "sellable_qty": 50, "locked_qty": 0,
+        "price": 10.0, "available_cash": 0, "time": "10:00"})
+assert_eq(o["action"], "hold", "test_half_cut_零股_保留_hold 砍半仍取整 hold")
+assert_in("lot_short", o["flags"], "flags 含 lot_short")
+
+# test_force_close_T1_保持_locked：sellable=200, locked=800, 14:45 → qty_change=-200, target_qty=800
+o = _r({"code": "600036", "pnl_pct": 0.003, "sellable_qty": 200, "locked_qty": 800,
+        "price": 10.0, "available_cash": 0, "time": "14:45"})
+assert_eq(o["qty_change"], -200, "test_force_close_T1_保持_locked qty_change=-200")
+assert_eq(o["target_qty"], 800, "test_force_close_T1_保持_locked target=locked=800")
+assert_in("t1_blocked", o["flags"], "强平 T+1 flags 含 t1_blocked")
+
+
+# ════════════════════════════════════════════════════════════════════
+# 9) E2: max_qty 目标仓位上限
+# ════════════════════════════════════════════════════════════════════
+section("E2 max_qty 目标仓位上限")
+
+# test_add_capped_by_max_qty：sellable=1000, max_qty=1200, pnl=0.02 → add=200
+o = _r({"code": "600036", "pnl_pct": 0.02, "sellable_qty": 1000, "locked_qty": 0,
+        "price": 10.0, "available_cash": 100000, "time": "10:00", "max_qty": 1200})
+assert_eq(o["action"], "buy", "test_add_capped_by_max_qty 仍是 buy")
+assert_eq(o["qty_change"], 200, "test_add_capped_by_max_qty add=200")
+assert_eq(o["capped_by_max_qty"], True, "capped_by_max_qty=True")
+assert_in("capped_by_max_qty", o["flags"], "flags 含 capped_by_max_qty")
+
+# test_add_max_qty_已到上限 → hold, flags 含 capped_by_max_qty
+o = _r({"code": "600036", "pnl_pct": 0.02, "sellable_qty": 1000, "locked_qty": 0,
+        "price": 10.0, "available_cash": 100000, "time": "10:00", "max_qty": 1000})
+assert_eq(o["action"], "hold", "test_add_max_qty_已到上限 hold")
+assert_in("capped_by_max_qty", o["flags"], "已到上限 flags 含 capped_by_max_qty")
+assert_eq(o["capped_by_max_qty"], True, "已到上限 capped_by_max_qty=True")
+
+# test_add_max_qty_None_兼容 → 行为不变
+o = _r({"code": "600036", "pnl_pct": 0.02, "sellable_qty": 1000, "locked_qty": 0,
+        "price": 10.0, "available_cash": 100000, "time": "10:00", "max_qty": None})
+assert_eq(o["qty_change"], 500, "test_add_max_qty_None_兼容 仍加仓 500")
+assert_eq(o["capped_by_max_qty"], False, "max_qty=None 不封顶")
+
+# test_add_max_qty_0 → hold
+o = _r({"code": "600036", "pnl_pct": 0.02, "sellable_qty": 1000, "locked_qty": 0,
+        "price": 10.0, "available_cash": 100000, "time": "10:00", "max_qty": 0})
+assert_eq(o["action"], "hold", "test_add_max_qty_0 hold")
+assert_in("capped_by_max_qty", o["flags"], "max_qty=0 flags 含 capped_by_max_qty")
+
+# test_add_max_qty_与现金同时不足 → flags 只含 capped_by_max_qty（先命中）
+o = _r({"code": "600036", "pnl_pct": 0.02, "sellable_qty": 1000, "locked_qty": 0,
+        "price": 10.0, "available_cash": 0, "time": "10:00", "max_qty": 1000})
+assert_eq(o["action"], "hold", "test_add_max_qty_与现金同时不足 hold")
+assert_in("capped_by_max_qty", o["flags"], "flags 含 capped_by_max_qty")
+assert_not_in("cash_insufficient", o["flags"], "flags 不含 cash_insufficient（先命中）")
+
+# max_qty 在期货上生效
+o = _r({"code": "IF2406", "pnl_pct": 0.015, "sellable_qty": 4, "locked_qty": 0,
+        "price": 4000.0, "available_cash": 1000000, "time": "10:00", "max_qty": 5})
+assert_eq(o["qty_change"], 1, "IF max_qty=5 已持 4 → 加 1 手")
+assert_eq(o["capped_by_max_qty"], True, "IF capped_by_max_qty=True")
+
+# max_qty 在港股上生效（lot=400 场景）
+o = _r({"code": "02800", "pnl_pct": 0.02, "sellable_qty": 800, "locked_qty": 0,
+        "price": 20.0, "available_cash": 1000000, "time": "10:00", "max_qty": 1000})
+# headroom=200, round_lot(200,400)=0 → hold
+assert_eq(o["action"], "hold", "港股 lot=400 headroom 200 不足一手 → hold")
+assert_in("capped_by_max_qty", o["flags"], "港股封顶 flags")
+
+
+# ════════════════════════════════════════════════════════════════════
+# 10) E3: 校验加固
+# ════════════════════════════════════════════════════════════════════
+section("E3 校验加固")
+
+# test_validate_max_qty_bool → TypeError
+assert_raises(TypeError, lambda: run({
+    "code": "600036", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": 0,
+    "price": 10.0, "available_cash": 100000, "time": "10:00", "max_qty": True,
+}), "test_validate_max_qty_bool → TypeError")
+
+# test_validate_max_qty_负数 → ValueError
+assert_raises(ValueError, lambda: run({
+    "code": "600036", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": 0,
+    "price": 10.0, "available_cash": 100000, "time": "10:00", "max_qty": -1,
+}), "test_validate_max_qty_负数 → ValueError")
+
+# test_validate_pnl_nan/inf/bool
+assert_raises(ValueError, lambda: run({
+    "code": "600036", "pnl_pct": float("nan"), "sellable_qty": 800, "locked_qty": 0,
+    "price": 10.0, "available_cash": 100000, "time": "10:00",
+}), "test_validate_pnl_nan → ValueError")
+assert_raises(ValueError, lambda: run({
+    "code": "600036", "pnl_pct": float("inf"), "sellable_qty": 800, "locked_qty": 0,
+    "price": 10.0, "available_cash": 100000, "time": "10:00",
+}), "test_validate_pnl_inf → ValueError")
+assert_raises(TypeError, lambda: run({
+    "code": "600036", "pnl_pct": True, "sellable_qty": 800, "locked_qty": 0,
+    "price": 10.0, "available_cash": 100000, "time": "10:00",
+}), "test_validate_pnl_bool → TypeError")
+
+# test_validate_price_nan/inf/bool
+assert_raises(ValueError, lambda: run({
+    "code": "600036", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": 0,
+    "price": float("nan"), "available_cash": 100000, "time": "10:00",
+}), "test_validate_price_nan → ValueError")
+assert_raises(ValueError, lambda: run({
+    "code": "600036", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": 0,
+    "price": float("inf"), "available_cash": 100000, "time": "10:00",
+}), "test_validate_price_inf → ValueError")
+assert_raises(TypeError, lambda: run({
+    "code": "600036", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": 0,
+    "price": True, "available_cash": 100000, "time": "10:00",
+}), "test_validate_price_bool → TypeError")
+
+# test_validate_cash_nan/inf/bool
+assert_raises(ValueError, lambda: run({
+    "code": "600036", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": 0,
+    "price": 10.0, "available_cash": float("nan"), "time": "10:00",
+}), "test_validate_cash_nan → ValueError")
+assert_raises(ValueError, lambda: run({
+    "code": "600036", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": 0,
+    "price": 10.0, "available_cash": float("inf"), "time": "10:00",
+}), "test_validate_cash_inf → ValueError")
+assert_raises(TypeError, lambda: run({
+    "code": "600036", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": 0,
+    "price": 10.0, "available_cash": True, "time": "10:00",
+}), "test_validate_cash_bool → TypeError")
+
+# test_validate_sellable_bool → TypeError
+assert_raises(TypeError, lambda: run({
+    "code": "600036", "pnl_pct": 0.015, "sellable_qty": True, "locked_qty": 0,
+    "price": 10.0, "available_cash": 100000, "time": "10:00",
+}), "test_validate_sellable_bool → TypeError")
+
+assert_raises(TypeError, lambda: run({
+    "code": "600036", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": False,
+    "price": 10.0, "available_cash": 100000, "time": "10:00",
+}), "test_validate_locked_bool → TypeError")
+
+# test_validate_time_out_of_range "25:00"/"12:60" → ValueError
+assert_raises(ValueError, lambda: run({
+    "code": "600036", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": 0,
+    "price": 10.0, "available_cash": 100000, "time": "25:00",
+}), "test_validate_time_out_of_range 25:00 → ValueError")
+assert_raises(ValueError, lambda: run({
+    "code": "600036", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": 0,
+    "price": 10.0, "available_cash": 100000, "time": "12:60",
+}), "test_validate_time_out_of_range 12:60 → ValueError")
+
+# test_validate_time_after_hours A股 "16:00" → ValueError
+assert_raises(ValueError, lambda: run({
+    "code": "600036", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": 0,
+    "price": 10.0, "available_cash": 100000, "time": "16:00",
+}), "test_validate_time_after_hours A股 16:00 → ValueError")
+
+# A股午休时段 12:00 也应拒绝
+assert_raises(ValueError, lambda: run({
+    "code": "600036", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": 0,
+    "price": 10.0, "available_cash": 100000, "time": "12:00",
+}), "A股午休 12:00 非交易时段 → ValueError")
+
+# test_validate_time_session_check_false 关闭开关 → 通过
+o = _r({"code": "600036", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": 0,
+        "price": 10.0, "available_cash": 100000, "time": "16:00"},
+       session_check=False)
+assert_eq(o["market"], "A_STOCK", "test_validate_time_session_check_false 16:00 关闭校验通过")
+
+# 商品期货交易时段 09:00 通过（10:00 A股不 OK for cmdty）
+o = _r({"code": "rb2410", "pnl_pct": 0.015, "sellable_qty": 4, "locked_qty": 0,
+        "price": 3500.0, "available_cash": 50000, "time": "09:00"})
+assert_eq(o["market"], "COMMODITY_FUTURE", "商品期货 09:00 在段内通过")
+
+# UNKNOWN 品种不做时段校验（任何时间通过）
+o = _r({"code": "ABCD", "pnl_pct": 0.0, "sellable_qty": 100, "locked_qty": 0,
+        "price": 10.0, "available_cash": 0, "time": "23:59"})
+assert_eq(o["market"], "UNKNOWN", "UNKNOWN 23:59 不做时段校验")
+
+
+# ════════════════════════════════════════════════════════════════════
+# 11) E4: 输出顶层字段
+# ════════════════════════════════════════════════════════════════════
+section("E4 输出顶层字段")
+
+# test_output_market_field 5 品种断言
+markets_expected = [
+    ("600036", "A_STOCK"),
+    ("510300", "A_ETF"),
+    ("IF2406", "INDEX_FUTURE"),
+    ("rb2410", "COMMODITY_FUTURE"),
+    ("00700", "HK_STOCK"),
+]
+for c, m in markets_expected:
+    o = _r({"code": c, "pnl_pct": 0.0, "sellable_qty": 100, "locked_qty": 0,
+            "price": 10.0, "available_cash": 0, "time": "10:00"})
+    assert_eq(o["market"], m, f"test_output_market_field {c} → {m}")
+
+# test_output_sellable_field
+o = _r({"code": "600036", "pnl_pct": 0.0, "sellable_qty": 300, "locked_qty": 200,
+        "price": 10.0, "available_cash": 0, "time": "10:00"})
+assert_eq(o["sellable"], 300, "test_output_sellable_field A股=sellable_qty")
+
+o = _r({"code": "IF2406", "pnl_pct": 0.0, "sellable_qty": 2, "locked_qty": 3,
+        "price": 4000.0, "available_cash": 0, "time": "10:00"})
+assert_eq(o["sellable"], 5, "test_output_sellable_field IF=sellable+locked (T+0)")
+
+# test_output_cash_req_field 加仓成功 / hold 现金不足 / hold 未触发
+o = _r({"code": "600036", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": 0,
+        "price": 10.0, "available_cash": 100000, "time": "10:00"})
+assert_eq(o["cash_req"] > 0, True, "test_output_cash_req 加仓成功 cash_req>0")
+
+o = _r({"code": "600519", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": 0,
+        "price": 100.0, "available_cash": 1000, "time": "10:00"})
+assert_eq(o["cash_req"] > 0, True, "test_output_cash_req 现金不足 hold cash_req>0")
+
+o = _r({"code": "600036", "pnl_pct": 0.0, "sellable_qty": 800, "locked_qty": 0,
+        "price": 10.0, "available_cash": 100000, "time": "10:00"})
+assert_eq(o["cash_req"], 0.0, "test_output_cash_req 未触发 hold cash_req=0")
+
+# test_output_flags_field 各种组合
+o = _r({"code": "600036", "pnl_pct": -0.012, "sellable_qty": 500, "locked_qty": 500,
+        "price": 10.0, "available_cash": 0, "time": "10:00"})
+assert_in("stop_loss_full", o["flags"], "flags 含 stop_loss_full")
+assert_in("t1_blocked", o["flags"], "flags 含 t1_blocked")
+
+o = _r({"code": "600036", "pnl_pct": -0.007, "sellable_qty": 800, "locked_qty": 0,
+        "price": 10.0, "available_cash": 0, "time": "10:00"})
+assert_in("stop_loss_half", o["flags"], "flags 含 stop_loss_half")
+
+# test_output_capped_by_max_qty
+o = _r({"code": "600036", "pnl_pct": 0.02, "sellable_qty": 1000, "locked_qty": 0,
+        "price": 10.0, "available_cash": 100000, "time": "10:00", "max_qty": 1200})
+assert_eq(o["capped_by_max_qty"], True, "test_output_capped_by_max_qty True")
+
+o = _r({"code": "600036", "pnl_pct": 0.02, "sellable_qty": 1000, "locked_qty": 0,
+        "price": 10.0, "available_cash": 100000, "time": "10:00"})
+assert_eq(o["capped_by_max_qty"], False, "test_output_capped_by_max_qty 未封顶 False")
+
+# test_backward_compat_8_fields 断言基础 8 字段仍存在
+o = _r({"code": "600036", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": 0,
+        "price": 10.0, "available_cash": 100000, "time": "10:00"})
+for k in ("code", "pnl_pct", "current_qty", "time",
+          "action", "qty_change", "target_qty", "reason"):
+    assert_eq(k in o, True, f"test_backward_compat_8_fields 含 {k}")
+
+# 5 v3 新增字段
+for k in ("market", "sellable", "cash_req", "flags", "capped_by_max_qty"):
+    assert_eq(k in o, True, f"v3 新增顶层字段 {k}")
+
+# reason 前缀（INCLUDE_REASON_PREFIX=True 默认）
+o = _r({"code": "600036", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": 0,
+        "price": 10.0, "available_cash": 100000, "time": "10:00"})
+assert_in("[A_STOCK]", o["reason"], "reason 默认含 [A_STOCK] 前缀（deprecated 但保留）")
+
+# 关闭前缀开关时 reason 无 [MARKET] 前缀
+import common
+common.INCLUDE_REASON_PREFIX = False
+try:
+    o = _r({"code": "600036", "pnl_pct": 0.015, "sellable_qty": 800, "locked_qty": 0,
+            "price": 10.0, "available_cash": 100000, "time": "10:00"})
+    assert_not_in("[A_STOCK]", o["reason"], "关闭 INCLUDE_REASON_PREFIX 后 reason 无前缀")
+finally:
+    common.INCLUDE_REASON_PREFIX = True
 
 
 # ════════════════════════════════════════════════════════════════════

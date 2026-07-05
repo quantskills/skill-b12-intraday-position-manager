@@ -12,7 +12,21 @@ metadata:
   license: GPL-3.0-only
 ---
 
-# B12 v2 多品种日内仓位动态管理
+# B12 v3 多品种日内仓位动态管理
+
+## ⚠️ v3 变更公告（Breaking Changes）
+
+如果你从 v2 升级，请重点关注以下**破坏性变更**：
+
+1. **强平/全平「平到 0」，不再手数下取整**
+   - A股/ETF：`qty_change = -sellable_qty`（允许零股清仓），`target_qty = locked_qty`（保留 T+1 锁仓）
+   - 港股/期货：`qty_change = -sellable_qty`，`target_qty = 0`
+   - 砍半仓/加仓仍走 round_lot 手数下取整（不变）
+2. **校验加固**：`pnl_pct` / `price` / `available_cash` 拒绝 `NaN` / `inf` / `bool`；`sellable_qty` / `locked_qty` / `max_qty` 拒绝 `bool`；`time` 必须在合法交易时段内（可通过 `session_check=False` 关闭）
+3. **`time` 时段白名单**：默认按 market 区分（A股 09:30-11:30 / 13:00-14:57 等），午休及盘外时间拒绝
+4. **新增可选入参 `max_qty`**：目标仓位上限；加仓时先按 max_qty 截断再校验现金；封顶时返回 `hold` 且 `flags` 含 `"capped_by_max_qty"`
+5. **输出新增 5 个顶层字段**：`market` / `sellable` / `cash_req` / `flags` / `capped_by_max_qty`（8 基础字段保持不变，向后兼容）
+6. **`reason` 恢复为纯人类可读文本**；结构化数据改由顶层字段承载。`[MARKET][sellable=N][cash_req=X]` 前缀由模块级开关 `INCLUDE_REASON_PREFIX`（默认 `True`）控制，标记为 **deprecated**，下一版将默认关闭
 
 ## 工具定位
 - 工具类型：交易执行辅助型
@@ -48,13 +62,13 @@ metadata:
 
 ## 决策规则（优先级从高到低，对所有品种语义一致）
 
-| 优先级 | 条件 | 动作 |
-|---|---|---|
-| 1 | 时间 >= 品种强平时间 | 强平（按 sellable_qty） |
-| 2 | 浮亏 >= 1% | 全平止损（按 sellable_qty） |
-| 3 | 浮亏 >= 0.5% | 砍半仓（按 sellable_qty × 0.5） |
-| 4 | 浮盈 > 1% | 加仓 50%（按 sellable_qty × 0.5，校验现金/保证金） |
-| 5 | 其他 | hold |
+| 优先级 | 条件 | 动作 | 手数取整 |
+|---|---|---|---|
+| 1 | 时间 >= 品种强平时间 | 强平（平到 0） | 否（v3 变更） |
+| 2 | 浮亏 >= 1% | 全平止损（平到 0） | 否（v3 变更） |
+| 3 | 浮亏 >= 0.5% | 砍半仓（sellable × 0.5） | 是（round_lot） |
+| 4 | 浮盈 > 1% | 加仓 50%（先 max_qty 截断再校验现金） | 是（round_lot） |
+| 5 | 其他 | hold | — |
 
 `sellable_qty` 计算：
 - T+1 品种（A股/A股ETF）：`sellable = sellable_qty`，`locked_qty` 视为今日新建被 T+1 锁定，当日不可卖
@@ -71,16 +85,25 @@ metadata:
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | code | str | 品种代码 |
-| pnl_pct | float | 浮盈亏，小数形式（0.01=+1%，-0.005=-0.5%） |
-| sellable_qty | int | 可卖数量（>=0），任何此前交易日建的仓位 |
-| locked_qty | int | 锁仓数量（>=0），A股/ETF 表示今日 T+1 锁定；T+0 品种填 0 |
-| price | float | 现价（>0） |
-| available_cash | float | 可用现金/保证金（>=0） |
-| time | str | 当前时间，格式 HH:MM |
+| pnl_pct | float | 浮盈亏，小数形式（0.01=+1%，-0.005=-0.5%）。**拒绝 NaN/inf/bool** |
+| sellable_qty | int | 可卖数量（>=0），任何此前交易日建的仓位。**拒绝 bool** |
+| locked_qty | int | 锁仓数量（>=0），A股/ETF 表示今日 T+1 锁定；T+0 品种填 0。**拒绝 bool** |
+| price | float | 现价（>0）。**拒绝 NaN/inf/bool** |
+| available_cash | float | 可用现金/保证金（>=0）。**拒绝 NaN/inf/bool** |
+| time | str | 当前时间，格式 HH:MM。**必须在品种交易时段内**（可通过 `session_check=False` 关闭） |
+| max_qty | int / None | **v3 新增，可选**。目标仓位上限（sellable_qty 同单位）。加仓时先按 `max_qty - total` 截断，再校验现金 |
+
+调用 `run()` 时的关键字参数：
+
+| 参数 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| session_check | bool | True | 是否校验 `time` 在交易时段内 |
 
 ## 输出
 
-严格遵循 `CLAUDE.md §调仓指令数据结构`，8 字段不增不减：
+`8 基础字段（向后兼容）+ 5 v3 顶层字段`：
+
+**基础 8 字段（不变，向后兼容）**
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
@@ -90,10 +113,32 @@ metadata:
 | time | str | 时间 |
 | action | str | "buy" / "sell" / "hold" |
 | qty_change | int | 正=加仓，负=减仓，0=不动 |
-| target_qty | int | 目标持仓 |
-| reason | str | 触发原因，含结构化前缀 `[MARKET][sellable=N][cash_req=X]` |
+| target_qty | int | 目标持仓（A股强平/全平时为 `locked_qty`，其他品种为 0） |
+| reason | str | 触发原因，人类可读文本；默认仍带 `[MARKET][sellable=N][cash_req=X]` 前缀（deprecated，一版后关闭） |
 
-多品种额外信息（market、sellable_qty、cash_req）通过 **reason 字符串前缀**承载，调用方按 api_guide.md 的正则解析协议提取。
+**v3 新增 5 字段（顶层）**
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| market | str | `A_STOCK` / `A_ETF` / `INDEX_FUTURE` / `COMMODITY_FUTURE` / `HK_STOCK` / `UNKNOWN` |
+| sellable | int | 实际用于决策的可卖数量（T+1 品种=sellable_qty，T+0 品种=sellable_qty+locked_qty） |
+| cash_req | float | 加仓所需现金/保证金，未触发或非加仓分支为 0.0 |
+| flags | list[str] | 结构化标签，见下 |
+| capped_by_max_qty | bool | 是否触发 max_qty 封顶 |
+
+**flags 语义**
+
+| flag | 触发场景 |
+|---|---|
+| `force_close` | 到达品种强平时间触发强平 |
+| `stop_loss_full` | 浮亏 >= 1% 触发全平止损 |
+| `stop_loss_half` | 浮亏 >= 0.5% 触发砍半止损 |
+| `add_position` | 浮盈 > 1% 触发加仓 |
+| `t1_blocked` | A股/ETF 因 T+1 锁仓部分被阻断 |
+| `cash_insufficient` | 加仓因现金/保证金不足降级为 hold |
+| `capped_by_max_qty` | 加仓被 max_qty 封顶（截断或完全阻断） |
+| `unknown_market` | 未识别品种，直接 hold |
+| `lot_short` | 砍半/加仓计算数量不足一手 |
 
 ## 调用方式
 
@@ -106,15 +151,16 @@ result = run({
     "sellable_qty": 800, "locked_qty": 0,
     "price": 10.0, "available_cash": 100000,
     "time": "10:00",
+    "max_qty": 1200,      # v3 可选
 })
 
-# 批量
+# 批量 + 关闭时段校验（回测/离线场景）
 results = run([
     {"code": "IF2406", "pnl_pct":  0.015, "sellable_qty":   2, "locked_qty":   0,
      "price": 4000.0, "available_cash": 200000, "time": "10:00"},
     {"code": "00700",  "pnl_pct": -0.007, "sellable_qty": 200, "locked_qty":   0,
      "price":  400.0, "available_cash":      0, "time": "10:00"},
-])
+], session_check=False)
 ```
 
 ## 模块结构
@@ -163,6 +209,13 @@ results = run([
 - 手续费按固定费率近似计算，不计印花税、过户费、规费等细项差异
 
 ## Changelog
+
+### v3（BREAKING）
+- **强平/全平「平到 0」**：不再走 round_lot 手数下取整；A股 target_qty=locked（保留 T+1 锁仓），T+0 品种 target_qty=0
+- **校验加固**：拒绝 NaN/inf/bool；time HH:MM 校验 0-23 时 0-59 分；默认按品种校验交易时段（可 `session_check=False` 关闭）
+- **新增 `max_qty`**：目标仓位上限，加仓时先按 `max_qty - total` 截断再校验现金；触发时 flags 含 `capped_by_max_qty`
+- **输出新增 5 顶层字段**：`market` / `sellable` / `cash_req` / `flags` / `capped_by_max_qty`；8 基础字段保持不变
+- **reason 恢复为纯人类可读文本**；`[MARKET][sellable=N][cash_req=X]` 前缀由 `INCLUDE_REASON_PREFIX`（默认 True）控制，deprecated 下版关闭
 
 ### v2.1
 - **合规**：仓库重命名为 `skill-` 前缀；SKILL.md 提升至仓库根目录；添加 metadata 元数据块；添加免责声明与风险边界
