@@ -585,6 +585,66 @@ finally:
 
 
 # ════════════════════════════════════════════════════════════════════
+# classify 后缀格式识别（bugfix：真实数据回放暴露 000001.SZ 被识别为 UNKNOWN）
+# ════════════════════════════════════════════════════════════════════
+section("classify 后缀格式识别（.SH / .SZ / .HK）")
+
+from classify import classify
+
+# ── A 股主板：.SH / .SZ 后缀（panda-data / Wind 主流数据源格式） ──
+assert_eq(classify("600036.SH"), "A_STOCK", "600036.SH → A_STOCK")
+assert_eq(classify("601988.SH"), "A_STOCK", "601988.SH → A_STOCK")
+assert_eq(classify("603288.SH"), "A_STOCK", "603288.SH → A_STOCK")
+assert_eq(classify("000001.SZ"), "A_STOCK", "000001.SZ → A_STOCK")
+assert_eq(classify("002415.SZ"), "A_STOCK", "002415.SZ → A_STOCK（中小板已并入深主板号段）")
+assert_eq(classify("300750.SZ"), "A_STOCK", "300750.SZ → A_STOCK（创业板）")
+assert_eq(classify("688981.SH"), "A_STOCK", "688981.SH → A_STOCK（科创板）")
+
+# ── 大小写不敏感（真实数据源可能返回 .sh / .Sz） ──
+assert_eq(classify("600036.sh"), "A_STOCK", "600036.sh 小写后缀 → A_STOCK")
+assert_eq(classify("000001.Sz"), "A_STOCK", "000001.Sz 混合大小写 → A_STOCK")
+
+# ── A 股 ETF：.SH / .SZ 后缀 ──
+assert_eq(classify("510300.SH"), "A_ETF", "510300.SH → A_ETF（沪深300ETF）")
+assert_eq(classify("159919.SZ"), "A_ETF", "159919.SZ → A_ETF（沪深300ETF深）")
+assert_eq(classify("588000.SH"), "A_ETF", "588000.SH → A_ETF（科创50ETF）")
+
+# ── 港股：.HK 后缀 ──
+assert_eq(classify("00700.HK"), "HK_STOCK", "00700.HK → HK_STOCK（腾讯）")
+assert_eq(classify("00005.HK"), "HK_STOCK", "00005.HK → HK_STOCK（汇丰）")
+assert_eq(classify("09988.HK"), "HK_STOCK", "09988.HK → HK_STOCK（阿里）")
+assert_eq(classify("00700.hk"), "HK_STOCK", "00700.hk 小写后缀 → HK_STOCK")
+
+# ── 无后缀：原有格式仍生效（向后兼容） ──
+assert_eq(classify("600036"), "A_STOCK", "600036 无后缀 → A_STOCK")
+assert_eq(classify("sh600036"), "A_STOCK", "sh600036 前缀 → A_STOCK")
+assert_eq(classify("sz000001"), "A_STOCK", "sz000001 前缀 → A_STOCK")
+assert_eq(classify("00700"), "HK_STOCK", "00700 无后缀 → HK_STOCK")
+assert_eq(classify("HK00700"), "HK_STOCK", "HK00700 前缀 → HK_STOCK")
+
+# ── 边界：非法后缀组合应 UNKNOWN ──
+assert_eq(classify("abc.SH"), "UNKNOWN", "abc.SH 非数字 body → UNKNOWN")
+assert_eq(classify("12345.SH"), "UNKNOWN", "12345.SH 位数不对 → UNKNOWN")
+assert_eq(classify("600036.US"), "UNKNOWN", "600036.US 非支持后缀 → UNKNOWN")
+assert_eq(classify(".SH"), "UNKNOWN", "空 body → UNKNOWN")
+
+# ── 端到端：后缀格式能正常触发决策（不再走 UNKNOWN hold） ──
+o = _r({"code": "000001.SZ", "pnl_pct": 0.015, "sellable_qty": 1000, "locked_qty": 0,
+        "price": 10.5, "available_cash": 100000, "time": "10:00"})
+assert_eq(o["market"], "A_STOCK", "000001.SZ 端到端 market=A_STOCK")
+assert_eq(o["action"], "buy", "000001.SZ pnl=+1.5% 端到端触发加仓")
+
+o = _r({"code": "600036.SH", "pnl_pct": -0.012, "sellable_qty": 500, "locked_qty": 0,
+        "price": 10.0, "available_cash": 100000, "time": "10:00"})
+assert_eq(o["market"], "A_STOCK", "600036.SH 端到端 market=A_STOCK")
+assert_eq(o["action"], "sell", "600036.SH pnl=-1.2% 端到端触发全平")
+
+o = _r({"code": "00700.HK", "pnl_pct": 0.015, "sellable_qty": 200, "locked_qty": 0,
+        "price": 300.0, "available_cash": 100000, "time": "10:00"})
+assert_eq(o["market"], "HK_STOCK", "00700.HK 端到端 market=HK_STOCK")
+
+
+# ════════════════════════════════════════════════════════════════════
 # 总结
 # ════════════════════════════════════════════════════════════════════
 print(f"\n{'=' * 64}")
